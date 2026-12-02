@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Marked pane header",
+  "cloned_from": { "name": "pane", "version": "0.1.18" }
+}

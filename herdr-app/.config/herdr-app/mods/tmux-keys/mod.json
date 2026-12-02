@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "tmux Keys",
+  "overlay": { "kind": "popup", "at": "top", "offset": 52, "width": 550, "height": 62, "frame": "none" }
+}
