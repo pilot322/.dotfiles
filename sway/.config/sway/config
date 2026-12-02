@@ -23,6 +23,9 @@ exec swayidle -w \
     timeout 600 'swaylock -f -c 000000' \
     before-sleep 'swaylock -f -c 000000'
 
+# Keep the session awake while any fullscreen window is visible.
+for_window [all] inhibit_idle fullscreen
+
 # Make the Wayland display available to portals for PipeWire screen sharing.
 exec dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=sway
 
@@ -44,7 +47,8 @@ tiling_drag enable
 
 bindsym $mod+Return exec $term
 bindsym $mod+Shift+q kill
-bindsym Print exec grim -g "$(slurp)" - | wl-copy
+# Select an area, then annotate/copy/save in Satty.
+bindsym --release Print exec ~/.local/bin/sway-screenshot
 bindsym $mod+m exec whisrs toggle
 bindsym $mod+Shift+n exec dunstctl close
 bindsym $mod+d exec $menu

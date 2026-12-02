@@ -158,7 +158,9 @@ config.colors = {
 	},
 }
 
+config.font = wezterm.font("DejaVu Sans Mono")
 config.font_size = 16
+config.freetype_load_target = "Light"
 config.keys = {
 	{
 		key = "t",
