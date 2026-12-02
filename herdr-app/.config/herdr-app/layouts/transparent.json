@@ -155,16 +155,6 @@
           ],
           "padding": 8,
           "gap": 8
-        },
-        {
-          "id": "status",
-          "type": "block",
-          "content": {
-            "mod": "space-tinted-status"
-          },
-          "size": {
-            "px": 28
-          }
         }
       ],
       "resizable": false
@@ -173,7 +163,8 @@
   "background": "canvas",
   "colors": {
     "background": "#00000000",
-    "canvas": "#00000000"
+    "canvas": "#00000000",
+    "ansi2": "#55cc55"
   },
   "window_blur": true,
   "terminal_opacity": 0.5,
