@@ -32,10 +32,13 @@ require("lazy").setup({
   },
   install = { colorscheme = { "tokyonight", "habamax" } },
   checker = {
-    enabled = true, -- check for plugin updates periodically
-    notify = false, -- notify on update
-  }, -- automatically check for plugin updates
+    enabled = false, -- run :Lazy check manually to avoid startup git stalls
+    notify = false,
+  },
   performance = {
+    -- Herdr can restore several editors while their shared Lua cache is cold.
+    -- Neovim's bytecode cache can expose partially written entries in that case.
+    cache = { enabled = false },
     rtp = {
       -- disable some rtp plugins
       disabled_plugins = {

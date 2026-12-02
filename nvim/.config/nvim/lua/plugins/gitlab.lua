@@ -1,5 +1,9 @@
 return {
   "harrisoncramer/gitlab.nvim",
+  keys = {
+    "glS", "glc", "gls", "glA", "glR", "glM", "glC", "gln", "gld",
+    "glp", "glo", "glu", "glD", "glP", "glaa", "glad", "glla", "glld", "glra", "glrd",
+  },
   dependencies = {
     "MunifTanjim/nui.nvim",
     "nvim-lua/plenary.nvim",

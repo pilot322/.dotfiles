@@ -1,7 +1,7 @@
 return {
   {
     "davidmh/mdx.nvim",
-    lazy = false,
+    event = { "BufReadPre *.mdx", "BufNewFile *.mdx" },
     dependencies = { "nvim-treesitter/nvim-treesitter" },
   },
   {

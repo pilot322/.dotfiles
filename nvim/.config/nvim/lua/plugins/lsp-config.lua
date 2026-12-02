@@ -1,6 +1,35 @@
 return {
   {
     "neovim/nvim-lspconfig",
+    event = function()
+      return { "User LazyLsp" }
+    end,
+    cmd = { "LspInfo", "LspStart", "LspStop", "LspRestart" },
+    init = function()
+      local skip_ft = {
+        [""] = true,
+        markdown = true,
+        text = true,
+        plaintex = true,
+        gitcommit = true,
+        help = true,
+        oil = true,
+        qf = true,
+        lazy = true,
+        snacks_dashboard = true,
+      }
+      local group = vim.api.nvim_create_augroup("LazyLspTrigger", { clear = true })
+      vim.api.nvim_create_autocmd("FileType", {
+        group = group,
+        callback = function(ev)
+          if vim.bo[ev.buf].buftype ~= "" or skip_ft[ev.match] then
+            return
+          end
+          vim.api.nvim_del_augroup_by_id(group)
+          vim.api.nvim_exec_autocmds("User", { pattern = "LazyLsp", modeline = false })
+        end,
+      })
+    end,
 
     -- This section configures the servers. It is left as you had it.
     opts = {
