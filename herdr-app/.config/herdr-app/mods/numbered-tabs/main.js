@@ -301,7 +301,11 @@ export default class Tabs extends View {
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
-    const sidebarCollapsed = sidebar && (sidebar.hidden || sidebar.size?.px === 0);
+    const sidebarAnimation = this.sidebarMotionElement(sidebar, look.zoom);
+    const motion = this.sidebarMotion;
+    let spaceReveal = sidebar?.hidden || sidebar?.size?.px === 0 ? 1 : 0;
+    if (motion?.finishing) spaceReveal = motion.opening ? 0 : 1;
+    else if (motion) spaceReveal = 1 - Math.min(1, motion.lastWidth / motion.width);
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / look.zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
@@ -322,21 +326,29 @@ export default class Tabs extends View {
     // Number only the tabs reached by tab.select's numeric shortcuts.
     let nextNumber = 1;
     return h_flex().relative().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(background.base).border_b(1).border_color(t.border)
-      .children(this.sidebarMotionElement(sidebar, look.zoom))
+      .children(sidebarAnimation)
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
       .children(background.overlays.map(layer => div().id(`space-tint-${layer.id}`).absolute().inset_0()
         .bg(layer.color).opacity(layer.opacity).transition("opacity", background.fade)))
-      .when(Boolean(space && sidebarCollapsed), el => el.child(
-        h_flex().id("active-space").h(29).px(8).gap(7).flex_none().items_center()
-          .text_size(12.8).font_semibold().text_color(t.foreground).tooltip(space.name)
-          .child(h_flex().size(18).flex_none().rounded(5).bg(activeAppearance.color)
-            .items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(activeAppearance.glyph))
-          .child(div().max_w(170).truncate().child(space.name))
-      ))
-      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
-        .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
-        .children(shown.map((tab, index) => item(tab, index, tab.settled ? null : nextNumber++))))
+      .child(h_flex().flex_1().min_w(0).h_full().items_center()
+        .when(Boolean(space && sidebar), el => el.child(
+          // Clip to the sidebar spring's progress, keeping the label at its natural width.
+          h_flex().flex_none().overflow_hidden().opacity(spaceReveal)
+            .when(spaceReveal < 1, clip => clip.w((this.activeSpaceWidth ?? 0) * spaceReveal))
+            .child(h_flex().id("active-space").h(29).pl(8).pr(11).gap(7).flex_none().items_center()
+              .on_size_change(({ width }, cx) => {
+                this.activeSpaceWidth = width / look.zoom;
+                cx.notify();
+              })
+              .text_size(12.8).font_semibold().text_color(t.foreground).tooltip(space.name)
+              .child(h_flex().size(18).flex_none().rounded(5).bg(activeAppearance.color)
+                .items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(activeAppearance.glyph))
+              .child(div().max_w(170).truncate().child(space.name)))
+        ))
+        .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
+          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
+          .children(shown.map((tab, index) => item(tab, index, tab.settled ? null : nextNumber++)))))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
