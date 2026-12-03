@@ -1,5 +1,5 @@
 {
   "place": "none",
-  "title": "Numbered Agent Picker",
-  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 540, "height": 0.8 }
+  "title": "Spaces, Agents & Tabs",
+  "overlay": { "kind": "popup", "frame": "none", "at": "top", "offset": 40, "width": 0.96, "height": 0.9 }
 }

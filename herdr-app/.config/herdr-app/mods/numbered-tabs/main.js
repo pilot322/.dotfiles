@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { checking, spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { checking, spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
 
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 // What a stored color name looks like on an avatar: one strong color per
@@ -63,6 +63,9 @@ function publishSpaceAppearance(allSpaces, theme, dark) {
 }
 
 const tintFade = { duration: 240, easing: "ease-in-out" };
+const sidebarSpring = { response: 305, damping: 0.8, epsilon: 0.25 };
+const sidebarMotionKey = "sidebar-motion";
+const sidebarMinWidth = 44;
 
 // Publish one sequence of paint layers for the tab bar, status bar and sidebar.
 function publishBackground(view, color) {
@@ -115,12 +118,91 @@ function label(tab, lead) {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.sidebarMotionId = 0;
+    if (checking()) return;
+    this.restoreSidebar = JSON.parse(localStorage.getItem(sidebarMotionKey) ?? "null");
+    cx.spawn(async cx => {
+      for (;;) {
+        if (await nextCommand() === "toggle-sidebar") this.toggleSidebar(cx);
+      }
+    });
+  }
+
+  toggleSidebar(cx) {
+    const sidebar = find(layout(), "sidebar");
+    if (!sidebar) return;
+    const previous = this.sidebarMotion?.finishing ? null : this.sidebarMotion;
+    const opening = previous ? !previous.opening : Boolean(sidebar.hidden);
+    const width = previous?.width ?? Math.max(sidebarMinWidth, sidebar.size?.px ?? 268);
+    const start = previous?.lastWidth ?? (sidebar.hidden ? 0 : width);
+    const id = previous?.id ?? ++this.sidebarMotionId;
+    const motion = this.sidebarMotion = { id, opening, width, lastWidth: start, started: previous?.started };
+    localStorage.setItem(sidebarMotionKey, JSON.stringify({ opening, width }));
+    if (!previous && opening) {
+      run("layout.resize", { id: "sidebar", px: 0 });
+      run("layout.show", { id: "sidebar" });
+    }
+    this.sidebarTimer?.cancel();
+    // Let the spring settle before hiding the zero-width node or saving its full width.
+    this.sidebarTimer = cx.timer.after(550, cx => {
+      motion.finishing = true;
+      this.finishSidebar(motion);
+      this.sidebarTimer = null;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  finishSidebar({ opening, width }) {
+    if (!opening) run("layout.hide", { id: "sidebar" });
+    run("layout.resize", { id: "sidebar", px: width });
+    if (opening) run("layout.show", { id: "sidebar" });
+  }
+
+  sidebarMotionElement(sidebar, zoom) {
+    if (!sidebar) return [];
+    if (this.restoreSidebar) {
+      this.sidebarMotion = { ...this.restoreSidebar, finishing: true };
+      this.finishSidebar(this.restoreSidebar);
+      this.restoreSidebar = null;
+      return [];
+    }
+    const motion = this.sidebarMotion;
+    if (motion?.finishing) {
+      if (Boolean(sidebar.hidden) !== motion.opening && sidebar.size?.px === motion.width) {
+        this.sidebarMotion = null;
+        localStorage.removeItem(sidebarMotionKey);
+      }
+      return [];
+    }
+    if (!motion) {
+      // The spring needs to reach zero; manual resizing still stops at the compact rail.
+      if (!checking() && !sidebar.hidden && sidebar.size?.px < sidebarMinWidth) {
+        run("layout.resize", { id: "sidebar", px: sidebarMinWidth });
+      }
+      return [];
+    }
+    // Measure a native spring, then apply its width to the real layout node.
+    const target = motion.opening ? motion.width : 0;
+    return [div().id(`sidebar-width-spring-${motion.id}`).absolute().h(0)
+      .w(motion.started ? target : motion.lastWidth).spring("width", sidebarSpring)
+      .on_size_change(({ width }, cx) => {
+        if (motion !== this.sidebarMotion || motion.finishing) return;
+        if (!motion.started) {
+          motion.started = true;
+          cx.notify();
+        }
+        const px = Math.max(0, Math.round(width / zoom));
+        if (px === motion.lastWidth) return;
+        motion.lastWidth = px;
+        run("layout.resize", { id: "sidebar", px });
+      })];
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -181,7 +263,8 @@ export default class Tabs extends View {
     const allSpaces = spaces();
     const appearance = publishSpaceAppearance(allSpaces, t, look.dark);
     const space = allSpaces.find(p => p.active);
-    const background = publishBackground(this, appearance[space?.id]?.tint ?? t.chrome);
+    const activeAppearance = appearance[space?.id];
+    const background = publishBackground(this, activeAppearance?.tint ?? t.chrome);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
@@ -218,6 +301,7 @@ export default class Tabs extends View {
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
+    const sidebarCollapsed = sidebar && (sidebar.hidden || sidebar.size?.px === 0);
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / look.zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
@@ -238,10 +322,18 @@ export default class Tabs extends View {
     // Number only the tabs reached by tab.select's numeric shortcuts.
     let nextNumber = 1;
     return h_flex().relative().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(background.base).border_b(1).border_color(t.border)
+      .children(this.sidebarMotionElement(sidebar, look.zoom))
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
       .children(background.overlays.map(layer => div().id(`space-tint-${layer.id}`).absolute().inset_0()
         .bg(layer.color).opacity(layer.opacity).transition("opacity", background.fade)))
+      .when(Boolean(space && sidebarCollapsed), el => el.child(
+        h_flex().id("active-space").h(29).px(8).gap(7).flex_none().items_center()
+          .text_size(12.8).font_semibold().text_color(t.foreground).tooltip(space.name)
+          .child(h_flex().size(18).flex_none().rounded(5).bg(activeAppearance.color)
+            .items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(activeAppearance.glyph))
+          .child(div().max_w(170).truncate().child(space.name))
+      ))
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map((tab, index) => item(tab, index, tab.settled ? null : nextNumber++))))

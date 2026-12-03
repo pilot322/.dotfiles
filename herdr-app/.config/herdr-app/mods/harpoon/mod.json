@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Harpoon",
+  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 540, "height": 0.8 }
+}

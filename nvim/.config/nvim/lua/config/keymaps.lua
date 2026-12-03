@@ -268,21 +268,43 @@ end, { desc = "Toggle autocomplete (blink.cmp)" })
 -- })
 --
 
+local function focus_marked_pane()
+  if vim.env.TMUX and vim.env.TMUX ~= "" and vim.fn.executable("tmux") == 1 then
+    vim.fn.system({ "tmux", "display-message", "-p", "-t", "{marked}", "#{pane_id}" })
+    if vim.v.shell_error == 0 then
+      vim.fn.system({ "tmux", "switch-client", "-t", "{marked}" })
+      return
+    end
+  end
+
+  if vim.fn.executable("herdr-app") ~= 1 then
+    return
+  end
+
+  local app_home = vim.env.HERDR_APP_HOME
+  if not app_home or app_home == "" then
+    app_home = vim.fn.expand("~/.config/herdr-app")
+  end
+  local ok, shared = pcall(function()
+    return vim.json.decode(table.concat(vim.fn.readfile(app_home .. "/shared.json"), "\n"))
+  end)
+  if not ok or type(shared) ~= "table" then
+    return
+  end
+
+  local pane = shared["tmux-keys.marked-pane"]
+  if type(pane) == "string" and pane ~= "" then
+    vim.fn.system({ "herdr-app", "do", "pane.focus", "--pane", pane })
+  end
+end
+
 vim.keymap.set("n", "<leader>@", function()
   local path = vim.fn.expand("%:.")
   local line = vim.fn.line(".")
   local result = string.format("@%s , L%d", path, line)
   vim.fn.setreg("+", result)
   vim.notify("Copied: " .. result)
-
-  if not vim.env.TMUX or vim.env.TMUX == "" then
-    return
-  end
-
-  vim.fn.system({ "tmux", "display-message", "-p", "-t", "{marked}", "#{pane_id}" })
-  if vim.v.shell_error == 0 then
-    vim.fn.system({ "tmux", "switch-client", "-t", "{marked}" })
-  end
+  focus_marked_pane()
 end, { desc = "Copy file path with line number" })
 
 vim.keymap.set("v", "<leader>@", function()
@@ -300,15 +322,7 @@ vim.keymap.set("v", "<leader>@", function()
   end
   vim.fn.setreg("+", result)
   vim.notify("Copied: " .. result)
-
-  if not vim.env.TMUX or vim.env.TMUX == "" then
-    return
-  end
-
-  vim.fn.system({ "tmux", "display-message", "-p", "-t", "{marked}", "#{pane_id}" })
-  if vim.v.shell_error == 0 then
-    vim.fn.system({ "tmux", "switch-client", "-t", "{marked}" })
-  end
+  focus_marked_pane()
 end, { desc = "Copy file path with line range" })
 
 local ai_git = require("config.ai.git")

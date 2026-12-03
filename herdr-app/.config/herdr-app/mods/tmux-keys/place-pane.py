@@ -119,7 +119,7 @@ def edit_layout(document, action, marked, destination):
         }
         tabs = source_space["tabs"]
         tabs.insert(tabs.index(source_tab) + 1, new_tab)
-        return source_space["id"], tab_id, [(source, source_space, new_tab)]
+        return source_space["id"], tab_id, [(source, source_space, new_tab)], True
 
     target_space, target_tab, target_path = locate(document, destination)
     if action in ("swap", "swap-tabs") and source_tab is target_tab:
@@ -154,7 +154,9 @@ def edit_layout(document, action, marked, destination):
     else:
         raise RuntimeError(f"Unknown pane action: {action}")
 
-    return target_space["id"], target_tab["id"], labels
+    # tmux keeps the mark when swapping windows within a session.
+    consumes_mark = action != "swap-tabs" or source_space is not target_space
+    return target_space["id"], target_tab["id"], labels, consumes_mark
 
 
 def move(connection, action, marked, destination):
@@ -170,11 +172,11 @@ def move(connection, action, marked, destination):
     layout = saved["value"]
     if not layout:
         raise RuntimeError("Herdr has not saved this machine's layout yet.")
-    space, tab, labels = edit_layout(layout, action, source, target)
+    space, tab, labels, consumes_mark = edit_layout(layout, action, source, target)
     rpc(connection, "doc.set", **document, version=saved["version"], value=layout)
 
     prefix = f"{machine}/" if machine else ""
-    result = {"space": prefix + space, "tab": prefix + tab}
+    result = {"space": prefix + space, "tab": prefix + tab, "consumesMark": consumes_mark}
     # Labels also let the app recover a terminal's place if it needs to adopt it again.
     failed = []
     for root, new_space, new_tab in labels:

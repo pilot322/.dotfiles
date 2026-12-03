@@ -1,8 +1,9 @@
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, notify, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
 
 const markedPaneKey = "tmux-keys.marked-pane";
+const markRevisionKey = "tmux-keys.marked-pane-revision";
 const paneActions = { p: "join", s: "swap", S: "swap-tabs", "!": "break" };
 const bindings = {
   c: ["tab.new"],
@@ -32,7 +33,10 @@ const selectionMoves = {
   g: "home", G: "end",
 };
 
-const shiftedSymbols = { "\\": "|", "/": "?", "1": "!", "4": "$", "7": "&", "9": "(", "0": ")", "[": "{", "]": "}" };
+const shiftedSymbols = { "\\": "|", "/": "?", "1": "!", "4": "$", "7": "&", "9": "(", "0": ")", "[": "{", "]": "}", "'": '"' };
+const shiftedTerminalKeys = { "~": "`", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6",
+  "&": "7", "*": "8", "(": "9", ")": "0", "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\",
+  ":": ";", '"': "'", "<": ",", ">": ".", "?": "/" };
 
 function keyName(event) {
   if (event.modifiers.control || event.modifiers.alt || event.modifiers.platform) return event.keystroke;
@@ -41,8 +45,40 @@ function keyName(event) {
   return key;
 }
 
+function terminalKey(event) {
+  const { control, alt, shift, platform } = event.modifiers;
+  const base = shiftedTerminalKeys[event.key];
+  // Core's named-key encoder does not receive the shifted text of punctuation.
+  const text = event.key_char;
+  const literal = text && !/[\x00-\x1f\x7f]/.test(text)
+    && (base || shiftedTerminalKeys[text] || !/^[\x20-\x7e]$/.test(text));
+  if (!control && !alt && !platform && literal) return { text };
+  const shifted = shift || base || /^[A-Z]$/.test(text || event.key);
+  const key = [control && "ctrl", alt && "alt", shifted && "shift", platform && "super", base || event.key]
+    .filter(Boolean).join("+");
+  return { key };
+}
+
 export default class TmuxKeys extends View {
   init(_props, cx) {
+    this.controller = props()?.controller;
+    if (this.controller) {
+      this.paneHistory = [];
+      if (checking()) return;
+      cx.spawn(async cx => {
+        for (;;) {
+          const command = await nextCommand();
+          if (command === "last-pane") this.focusPreviousPane(focused()?.pane);
+          if (command === "preview-start") this.previewing = true;
+          if (command === "preview-end") {
+            this.previewing = false;
+            cx.notify();
+          }
+        }
+      });
+      return;
+    }
+
     this.target = focused();
     this.copyMode = false;
     this.selecting = false;
@@ -57,7 +93,9 @@ export default class TmuxKeys extends View {
   }
 
   close() {
+    if (this.controller) return;
     this.hintTimer?.cancel();
+    this.prefixInput = null;
     if (this.copyMode) run("terminal.clear_selection", { terminal: this.target.terminal });
   }
 
@@ -88,6 +126,8 @@ export default class TmuxKeys extends View {
       return;
     }
     const unmark = pane.pane === shared(markedPaneKey);
+    // A later popup can re-mark the same pane before a move finishes.
+    setShared(markRevisionKey, (shared(markRevisionKey) ?? 0) + 1);
     setShared(markedPaneKey, unmark ? null : pane.pane);
     notify({ title: unmark ? "Pane unmarked" : "Pane marked", body: pane.name || pane.title || pane.terminal });
   }
@@ -114,6 +154,7 @@ export default class TmuxKeys extends View {
       return;
     }
 
+    const markRevision = shared(markRevisionKey);
     this.placingPane = true;
     cx.notify();
     cx.spawn(async cx => {
@@ -126,6 +167,9 @@ export default class TmuxKeys extends View {
         const placement = JSON.parse(result.stdout);
         if (placement.warning) {
           notify({ title: "Pane moved with a warning", body: placement.warning, level: "warning" });
+        }
+        if (placement.consumesMark && shared(markRevisionKey) === markRevision && shared(markedPaneKey) === marked.pane) {
+          setShared(markedPaneKey, null);
         }
         this.focusPlacedPane(marked.pane, placement, action === "join", overlay, Date.now() + 2000, cx);
       } catch (error) {
@@ -151,6 +195,22 @@ export default class TmuxKeys extends View {
     }
   }
 
+  recordPane(pane) {
+    if (!pane || this.previewing || pane === this.paneHistory[0]) return;
+    const live = new Set(panes().map(item => item.pane));
+    if (live.has(pane)) {
+      this.paneHistory = [pane, ...this.paneHistory.filter(id => id !== pane && live.has(id))];
+    }
+  }
+
+  focusPreviousPane(current) {
+    if (!current) return;
+    this.recordPane(current);
+    const live = new Set(panes().map(item => item.pane));
+    const previous = this.paneHistory.find(pane => pane !== current && live.has(pane));
+    if (previous) run("pane.focus", { pane: previous });
+  }
+
   prefix(key, cx) {
     if (key === "[" && this.target?.terminal) {
       this.copyMode = true;
@@ -159,22 +219,8 @@ export default class TmuxKeys extends View {
       return;
     }
 
-    if (key === "ctrl-a" && this.target?.terminal) {
-      if (this.sendingPrefix) return;
-      this.sendingPrefix = true;
-      if (this.showPrefixHint) cx.notify();
-      const terminal = this.target.terminal;
-      const overlay = props().overlay;
-      cx.spawn(async () => {
-        try {
-          const result = await hc(["keys", terminal, "ctrl+a"]);
-          if (result.code !== 0) throw new Error(result.stderr);
-        } catch (error) {
-          notify({ title: "Couldn't send Ctrl+A", body: String(error), level: "error" });
-        } finally {
-          closeOverlay(overlay);
-        }
-      });
+    if (key === "ctrl-a" && (this.target?.shown || this.target?.terminal)) {
+      this.sendPrefix(cx);
       return;
     }
 
@@ -184,8 +230,20 @@ export default class TmuxKeys extends View {
     }
 
     closeOverlay(props().overlay);
-    if (key === "m") {
+    if (key === "b") {
+      if (shared("layout") === "transparent") run("numbered-tabs.toggle-sidebar");
+      else run("layout.toggle", { id: "sidebar" });
+    } else if ((key === "h" || key === "e") && shared("layout") === "transparent") {
+      if (key === "h") run("harpoon.add");
+      else run("mod.open", { name: "harpoon" });
+    } else if (key === "m") {
       this.markPane();
+    } else if (key === "'") {
+      const marked = this.markedPane();
+      if (marked) run("pane.focus", { pane: marked.pane });
+      else notify({ title: "No marked pane", body: "Use Ctrl+A → m to mark a pane first.", level: "warning" });
+    } else if (key === "l" && shared("layout") === "transparent") {
+      run("tmux-keys.last-pane");
     } else if (key === "o") {
       const tabPanes = panes().filter(pane => pane.tab === this.target?.tab);
       const index = tabPanes.findIndex(pane => pane.pane === this.target?.pane);
@@ -205,12 +263,39 @@ export default class TmuxKeys extends View {
     } else if (key === "," || key === "$") {
       this.rename(key);
     } else if (key === "x" && this.target?.pane) {
-      this.confirm("Close pane?", "This ends the program in this pane.", "pane.close", { pane: this.target.pane });
+      openOverlay({ kind: "dialog", mod: "confirm-close-pane", width: 420, height: 170,
+        props: { pane: this.target.pane } });
     } else if (key === "&" && this.target?.tab) {
       this.confirm("Close tab?", "This ends every terminal in this tab.", "tab.close", { id: this.target.tab, confirmed: true });
     } else if (key === "K" && this.target?.space) {
       run("space.close", { id: this.target.space });
     }
+  }
+
+  sendPrefix(cx) {
+    const terminal = this.target.shown || this.target.terminal;
+    const overlay = props().overlay;
+    const pending = this.prefixInput = [{ key: "ctrl+a" }];
+    if (this.showPrefixHint) cx.notify();
+    cx.spawn(async () => {
+      try {
+        // Keep fast follow-up keys in order while Core is sending the prefix.
+        while (this.prefixInput === pending && pending.length) {
+          const literal = pending[0].text !== undefined;
+          const boundary = pending.findIndex(input => (input.text !== undefined) !== literal);
+          const batch = pending.splice(0, boundary < 0 ? pending.length : boundary);
+          const result = literal
+            ? await exec("python3", [`${appHome()}/mods/quick-edit/quick-edit.py`, "--type-keys",
+              `${home()}/.local/bin/herdr-core`, terminal, batch.map(input => input.text).join("")], { timeout: 15000 })
+            : await hc(["keys", terminal, ...batch.map(input => input.key)]);
+          if (result.code !== 0) throw new Error(result.stderr.trim() || result.stdout.trim());
+        }
+      } catch (error) {
+        notify({ title: "Couldn't forward keys to the terminal", body: String(error), level: "error" });
+      } finally {
+        if (this.prefixInput === pending) closeOverlay(overlay);
+      }
+    });
   }
 
   copy(key, cx) {
@@ -233,16 +318,25 @@ export default class TmuxKeys extends View {
   }
 
   render() {
+    if (this.controller) {
+      this.recordPane(focused()?.pane);
+      return div();
+    }
+
     const root = div().id("tmux-keys").track_focus(this.handle).w_full()
       .on_key_down((event, cx) => {
         cx.stop_propagation();
         if (this.placingPane) return;
+        if (this.prefixInput) {
+          this.prefixInput.push(terminalKey(event));
+          return;
+        }
         this.hintTimer?.cancel();
         this.hintTimer = null;
         if (this.copyMode) this.copy(keyName(event), cx);
         else this.prefix(keyName(event), cx);
       });
-    if (!this.copyMode && !this.placingPane && (!this.showPrefixHint || this.sendingPrefix)) return root;
+    if (!this.copyMode && !this.placingPane && (!this.showPrefixHint || this.prefixInput)) return root;
 
     const colors = theme();
     const marked = this.markedPane();
@@ -250,14 +344,15 @@ export default class TmuxKeys extends View {
       : this.placingPane ? "Moving marked pane…"
       : marked ? `Ctrl+A · Marked: ${marked.name || marked.title || marked.terminal || marked.mod}`
       : "Ctrl+A · tmux prefix";
+    const paneHint = shared("layout") === "transparent" ? "o next / l last pane" : "o next pane";
     const hint = this.copyMode
       ? `h j k l move   ·   ${this.selecting ? "y copy" : "v start selection"}   ·   q exit`
-      : "| / - split   ·   [ copy   ·   o next pane   ·   w edit";
+      : `| / - split  ·  [ copy  ·  ${paneHint}  ·  w edit  ·  b sidebar  ·  h bookmark  ·  e Harpoon`;
     return root.child(v_flex().w_full().h(62).justify_center().px(13)
       .bg(colors.popover).border(1).border_color(colors.border).rounded(8)
       .child(div().truncate().text_size(13).font_semibold().text_color(colors.foreground).child(title))
       .when(!this.placingPane, el => el.child(div().text_size(12).text_color(colors.muted).child(hint)))
       .when(!this.copyMode && !this.placingPane, el => el.child(div().text_size(12).text_color(colors.muted)
-        .child("m mark   ·   p join right   ·   ! break   ·   s swap pane   ·   S swap tab"))));
+        .child("m mark   ·   ' jump to mark   ·   p join right   ·   ! break   ·   s swap pane   ·   S swap tab"))));
   }
 }

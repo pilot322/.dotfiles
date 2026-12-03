@@ -539,6 +539,9 @@ export default class Spaces extends View {
   render() {
     const t = theme();
     const background = shared("numbered-spaces.background");
+    const panel = v_flex().relative().size_full().min_h(0).bg(background?.base ?? t.chrome).text_size(13)
+      .children((background?.overlays ?? []).map(layer => div().id(`space-tint-${layer.id}`).absolute().inset_0()
+        .bg(layer.color).opacity(layer.opacity).transition("opacity", background.fade)));
     const collapsed = narrow();
     const sp = spaces();
     const list = this.grouped(t, collapsed);
@@ -549,9 +552,7 @@ export default class Spaces extends View {
       this.revealedAt = this.activeAt;
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
-    return v_flex().relative().size_full().min_h(0).bg(background?.base ?? t.chrome).text_size(13)
-      .children((background?.overlays ?? []).map(layer => div().id(`space-tint-${layer.id}`).absolute().inset_0()
-        .bg(layer.color).opacity(layer.opacity).transition("opacity", background.fade)))
+    return panel
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child("Spaces"))

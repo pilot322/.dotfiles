@@ -83,7 +83,7 @@ def keyboard_flags(connection, channel):
         send(connection, frame(channel, CREDIT, struct.pack("<I", len(payload))))
 
 
-def type_draft(core, target, original, text):
+def type_input(core, target, original, encode):
     current = terminal_info(core, target)
     check_target(original, current)
     with subprocess.Popen(
@@ -100,12 +100,7 @@ def type_draft(core, target, original, text):
             channel = attached["channel"]
             flags = keyboard_flags(connection, channel)
 
-            # Ctrl+J is LF in legacy terminals and a distinct key in Kitty mode.
-            newline = b"\x1b[106;5u" if flags & 9 else b"\n"
-            payload = newline.join(line.encode() for line in text.split("\n"))
-            if len(payload) > 16 * 1024 * 1024:
-                raise RuntimeError("The draft is too large to enter in one operation.")
-
+            payload = encode(flags)
             send(connection, frame(channel, DATA, payload) + frame(channel, CLOSE))
             while True:
                 incoming, kind, reason = read_frame(connection)
@@ -116,6 +111,27 @@ def type_draft(core, target, original, text):
         finally:
             if connection.poll() is None:
                 connection.terminate()
+
+
+def type_draft(core, target, original, text):
+    def encode(flags):
+        # Ctrl+J is LF in legacy terminals and a distinct key in Kitty mode.
+        newline = b"\x1b[106;5u" if flags & 9 else b"\n"
+        payload = newline.join(line.encode() for line in text.split("\n"))
+        if len(payload) > 16 * 1024 * 1024:
+            raise RuntimeError("The draft is too large to enter in one operation.")
+        return payload
+
+    type_input(core, target, original, encode)
+
+
+def type_keys(core, target, text):
+    def encode(flags):
+        if flags & 8:  # Kitty's report-all-keys mode also encodes printable keys.
+            return "".join(f"\x1b[{ord(char)}u" for char in text).encode()
+        return text.encode()
+
+    type_input(core, target, terminal_info(core, target), encode)
 
 
 def main(core, target):
@@ -160,6 +176,13 @@ def main(core, target):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--type-keys"]:
+        try:
+            type_keys(*sys.argv[2:])
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            print(str(error), file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     try:
         main(*sys.argv[1:])
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

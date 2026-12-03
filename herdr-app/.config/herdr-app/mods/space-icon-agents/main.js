@@ -222,6 +222,11 @@ export default class Agents extends View {
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
+    const background = shared("numbered-spaces.background");
+    const panel = v_flex().relative().size_full().min_h(0).bg(background?.base ?? t.chrome)
+      .border_t(1).border_color(t.border).text_size(13)
+      .children((background?.overlays ?? []).map(layer => div().id(`space-tint-${layer.id}`).absolute().inset_0()
+        .bg(layer.color).opacity(layer.opacity).transition("opacity", background.fade)));
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
@@ -435,17 +440,7 @@ export default class Agents extends View {
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
 
-    const background = shared("numbered-spaces.background");
-    return v_flex()
-      .relative()
-      .size_full()
-      .min_h(0)
-      .bg(background?.base ?? t.chrome)
-      .border_t(1)
-      .border_color(t.border)
-      .text_size(13)
-      .children((background?.overlays ?? []).map(layer => div().id(`space-tint-${layer.id}`).absolute().inset_0()
-        .bg(layer.color).opacity(layer.opacity).transition("opacity", background.fade)))
+    return panel
       .when(!collapsed, (el) =>
         el.child(
           h_flex()
