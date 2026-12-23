@@ -21,5 +21,8 @@
         "external_directory": {
             "/tmp/**": "allow"
         }
-    }
+    },
+    "plugins": [
+      "opencode-agy-client@0.7.1"
+    ]
 }

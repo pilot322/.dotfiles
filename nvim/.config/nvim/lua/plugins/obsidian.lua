@@ -219,6 +219,9 @@ return {
     return {
       workspaces = workspaces,
       legacy_commands = false,
+      frontmatter = {
+        enabled = false,
+      },
       footer = {
         enabled = false,
       },

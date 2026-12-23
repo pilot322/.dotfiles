@@ -66,6 +66,7 @@ const SORTS = [
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
+const STATUS_HISTORY = "agents.statusHistory";
 
 function duration(ms) {
   const m = Math.floor(ms / 60000);
@@ -85,9 +86,10 @@ export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
-    // Each agent's last state and when it changed (ms), kept across restarts.
-    try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
-    if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
+    // Read the old sidebar-only history on first use; the picker can see shared storage.
+    let legacy;
+    try { legacy = JSON.parse(localStorage.getItem("changed") ?? "null"); } catch {}
+    this.changed = legacy && typeof legacy === "object" && !Array.isArray(legacy) ? legacy : {};
     try { this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]"); } catch { this.pendingPins = []; }
     if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     if (!this.pendingPins.length) localStorage.removeItem("pins");
@@ -97,19 +99,39 @@ export default class Agents extends View {
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
   // finished agent turns done into idle, and looking isn't the agent doing anything.
-  track(list, now) {
-    let dirty = false;
+  track(list, now, all) {
+    const saved = shared(STATUS_HISTORY);
+    this.changed = { ...(saved ?? this.changed) };
+    let dirty = saved == null;
+    const turns = new Map(all.map(t => [t.address, t.turn]));
     for (const a of list) {
       const s = a.status === "done" ? "idle" : a.status;
-      if (this.changed[a.address]?.s === s) continue;
-      this.changed[a.address] = { s, at: now };
+      const old = this.changed[a.address];
+      // Reconnecting can briefly show an inferred program. Only a report
+      // from the agent can replace the last known app.
+      const app = a.app || old?.app || null;
+      const observedTurn = turns.get(a.address);
+      const turn = Number.isInteger(observedTurn) ? observedTurn : old?.turn ?? null;
+      const sameAgent = old && (!old.app || old.app === app);
+      const sameTurn = sameAgent && (old.turn == null || old.turn === turn);
+      const sameStatus = sameTurn && old.s === s;
+      if (sameStatus && old.app === app && old.turn === turn) continue;
+      // Keep the idle age through reconnect snapshots that did not end a turn.
+      const previousIdle = sameTurn && (old.s === "idle" || Number.isInteger(observedTurn))
+        ? old.idleAt ?? (old.s === "idle" ? old.at : null)
+        : null;
+      const reportedAt = Number.isFinite(a.since) ? a.since : now;
+      const at = sameStatus ? old.at : s === "idle" && old?.s === "working" && previousIdle != null
+        ? previousIdle
+        : reportedAt;
+      this.changed[a.address] = { s, app, turn, at, idleAt: s === "idle" ? at : s === "working" ? previousIdle : null };
       dirty = true;
     }
     if (!dirty) return;
     // Gone and old: the list alone is empty right after a start.
     const listed = new Set(list.map((a) => a.address));
     for (const [k, c] of Object.entries(this.changed)) if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
-    localStorage.setItem("changed", JSON.stringify(this.changed));
+    setShared(STATUS_HISTORY, this.changed);
   }
 
   // Keep offline pins until their terminal returns, and keep each pending until
@@ -235,7 +257,7 @@ export default class Agents extends View {
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
-    this.track(list, now);
+    this.track(list, now, all);
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));

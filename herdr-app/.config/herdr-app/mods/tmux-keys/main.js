@@ -1,9 +1,10 @@
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, nextCommand, notify, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
 
 const markedPaneKey = "tmux-keys.marked-pane";
 const markRevisionKey = "tmux-keys.marked-pane-revision";
+const maxJumpHistory = 100;
 const paneActions = { p: "join", s: "swap", S: "swap-tabs", "!": "break" };
 const bindings = {
   c: ["tab.new"],
@@ -16,8 +17,6 @@ const bindings = {
   "]": ["terminal.paste"],
   w: ["mod.open", { name: "quick-edit" }],
   f: ["mod.open", { name: "picker" }],
-  "(": ["space.prev"],
-  ")": ["space.next"],
   "{": ["pane.swap", { direction: "up" }],
   "}": ["pane.swap", { direction: "down" }],
   "?": ["app.help"],
@@ -48,15 +47,43 @@ function keyName(event) {
 function terminalKey(event) {
   const { control, alt, shift, platform } = event.modifiers;
   const base = shiftedTerminalKeys[event.key];
-  // Core's named-key encoder does not receive the shifted text of punctuation.
-  const text = event.key_char;
-  const literal = text && !/[\x00-\x1f\x7f]/.test(text)
-    && (base || shiftedTerminalKeys[text] || !/^[\x20-\x7e]$/.test(text));
-  if (!control && !alt && !platform && literal) return { text };
+  const text = event.key_char || (base ? event.key : undefined);
   const shifted = shift || base || /^[A-Z]$/.test(text || event.key);
-  const key = [control && "ctrl", alt && "alt", shifted && "shift", platform && "super", base || event.key]
-    .filter(Boolean).join("+");
-  return { key };
+  // Ghostty's modifier bits: Shift, Ctrl, Alt, Super.
+  const modifiers = (shifted ? 1 : 0) | (control ? 2 : 0) | (alt ? 4 : 0) | (platform ? 8 : 0);
+  return {
+    key: (base || event.key).toLowerCase(),
+    text: text && !/[\x00-\x1f\x7f]/.test(text) ? text : undefined,
+    modifiers,
+  };
+}
+
+function cycleSpace(step) {
+  const all = spaces();
+  const hidden = new Set(shared("numbered-spaces.hidden") ?? []);
+  const at = all.findIndex(space => space.active);
+  const start = at < 0 && step < 0 ? 0 : at;
+  for (let offset = 1; offset <= all.length; offset++) {
+    const next = all[(start + step * offset + all.length) % all.length];
+    if (!hidden.has(next.id)) {
+      if (!next.active) run("space.select", { id: next.id });
+      return;
+    }
+  }
+}
+
+function visiblePaneIds(allPanes) {
+  const hidden = new Set(shared("numbered-spaces.hidden") ?? []);
+  const visibleTabs = new Set();
+  for (const space of spaces()) {
+    if (hidden.has(space.id)) continue;
+    for (const tab of space.tabs) visibleTabs.add(tab.id);
+  }
+  const visible = new Set();
+  for (const item of allPanes) {
+    if (visibleTabs.has(item.tab)) visible.add(item.pane);
+  }
+  return visible;
 }
 
 export default class TmuxKeys extends View {
@@ -64,11 +91,19 @@ export default class TmuxKeys extends View {
     this.controller = props()?.controller;
     if (this.controller) {
       this.paneHistory = [];
+      this.jumpList = [];
+      this.jumpIndex = -1;
+      this.lastRecordedPane = null;
+      this.pendingJump = null;
       if (checking()) return;
       cx.spawn(async cx => {
         for (;;) {
           const command = await nextCommand();
           if (command === "last-pane") this.focusPreviousPane(focused()?.pane);
+          if (command === "jump-prev") this.jumpPane(-1);
+          if (command === "jump-next") this.jumpPane(1);
+          if (command === "next-space") cycleSpace(1);
+          if (command === "prev-space") cycleSpace(-1);
           if (command === "preview-start") this.previewing = true;
           if (command === "preview-end") {
             this.previewing = false;
@@ -195,11 +230,77 @@ export default class TmuxKeys extends View {
     }
   }
 
+  pruneJumpList(live) {
+    const next = [];
+    let nextIndex = -1;
+    for (let i = 0; i < this.jumpList.length; i++) {
+      const id = this.jumpList[i];
+      if (live.has(id)) {
+        if (next[next.length - 1] !== id) next.push(id);
+        if (i <= this.jumpIndex) nextIndex = next.length - 1;
+      } else if (i <= this.jumpIndex && next.length > 0) {
+        nextIndex = next.length - 1;
+      }
+    }
+    if (next.length > 0 && nextIndex < 0) nextIndex = 0;
+    this.jumpList = next;
+    this.jumpIndex = nextIndex;
+  }
+
   recordPane(pane) {
-    if (!pane || this.previewing || pane === this.paneHistory[0]) return;
+    if (!pane || this.previewing) return;
     const live = new Set(panes().map(item => item.pane));
-    if (live.has(pane)) {
+    if (!live.has(pane)) return;
+
+    if (pane !== this.paneHistory[0]) {
       this.paneHistory = [pane, ...this.paneHistory.filter(id => id !== pane && live.has(id))];
+    }
+
+    if (this.pendingJump) {
+      if (pane === this.pendingJump) {
+        this.pendingJump = null;
+        this.lastRecordedPane = pane;
+        return;
+      }
+      if (pane === this.lastRecordedPane) return;
+      this.pendingJump = null;
+    }
+
+    if (pane === this.lastRecordedPane) return;
+
+    this.pruneJumpList(live);
+    const from = this.lastRecordedPane;
+    if (this.jumpIndex >= 0 && this.jumpIndex < this.jumpList.length - 1
+      && from && live.has(from) && this.jumpList[this.jumpList.length - 1] !== from) {
+      this.jumpList.push(from);
+    }
+    if (this.jumpList[this.jumpList.length - 1] !== pane) {
+      this.jumpList.push(pane);
+    }
+    if (this.jumpList.length > maxJumpHistory) {
+      this.jumpList = this.jumpList.slice(this.jumpList.length - maxJumpHistory);
+    }
+    this.jumpIndex = this.jumpList.length - 1;
+    this.lastRecordedPane = pane;
+  }
+
+  jumpPane(step) {
+    if (!this.pendingJump) this.recordPane(focused()?.pane);
+    const allPanes = panes();
+    const live = new Set(allPanes.map(item => item.pane));
+    this.pruneJumpList(live);
+    if (this.jumpList.length === 0) return;
+
+    const current = this.pendingJump ?? focused()?.pane;
+    const visible = visiblePaneIds(allPanes);
+    for (let i = this.jumpIndex + step; i >= 0 && i < this.jumpList.length; i += step) {
+      const target = this.jumpList[i];
+      if (target !== current && visible.has(target)) {
+        this.jumpIndex = i;
+        this.pendingJump = target;
+        run("pane.focus", { pane: target });
+        return;
+      }
     }
   }
 
@@ -250,6 +351,8 @@ export default class TmuxKeys extends View {
       if (index >= 0 && tabPanes.length > 1) {
         run("pane.focus", { pane: tabPanes[(index + 1) % tabPanes.length].pane });
       }
+    } else if (key === "(" || key === ")") {
+      cycleSpace(key === "(" ? -1 : 1);
     } else if (Object.hasOwn(bindings, key)) {
       run(...bindings[key]);
     } else if (/^[1-9]$/.test(key)) {
@@ -275,19 +378,15 @@ export default class TmuxKeys extends View {
   sendPrefix(cx) {
     const terminal = this.target.shown || this.target.terminal;
     const overlay = props().overlay;
-    const pending = this.prefixInput = [{ key: "ctrl+a" }];
+    const pending = this.prefixInput = [{ key: "a", modifiers: 2 }];
     if (this.showPrefixHint) cx.notify();
     cx.spawn(async () => {
       try {
-        // Keep fast follow-up keys in order while Core is sending the prefix.
+        // Keep fast follow-up keys in order until the direct input stream has sent the batch.
         while (this.prefixInput === pending && pending.length) {
-          const literal = pending[0].text !== undefined;
-          const boundary = pending.findIndex(input => (input.text !== undefined) !== literal);
-          const batch = pending.splice(0, boundary < 0 ? pending.length : boundary);
-          const result = literal
-            ? await exec("python3", [`${appHome()}/mods/quick-edit/quick-edit.py`, "--type-keys",
-              `${home()}/.local/bin/herdr-core`, terminal, batch.map(input => input.text).join("")], { timeout: 15000 })
-            : await hc(["keys", terminal, ...batch.map(input => input.key)]);
+          const batch = pending.splice(0);
+          const result = await exec("python3", [`${appHome()}/mods/quick-edit/quick-edit.py`, "--type-keys",
+            `${home()}/.local/bin/herdr-core`, terminal, JSON.stringify(batch)], { timeout: 15000 });
           if (result.code !== 0) throw new Error(result.stderr.trim() || result.stdout.trim());
         }
       } catch (error) {

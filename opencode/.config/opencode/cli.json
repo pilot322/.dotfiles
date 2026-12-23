@@ -15,7 +15,8 @@
     "file:///home/mixalis/.config/opencode/plugin/tmux-coder"
   ],
   "diffs": {
-    "wrap": "word"
+    "wrap": "word",
+    "single": false
   },
   "session": {
     "sidebar": "hide",

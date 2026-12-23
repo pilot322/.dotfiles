@@ -298,31 +298,36 @@ local function focus_marked_pane()
   end
 end
 
-vim.keymap.set("n", "<leader>@", function()
+local function copy_path_reference(include_lines)
   local path = vim.fn.expand("%:.")
-  local line = vim.fn.line(".")
-  local result = string.format("@%s , L%d", path, line)
+  local lines = ""
+  if vim.bo.filetype == "oil" then
+    path = require("oil").get_current_dir() or path
+  elseif include_lines then
+    local start_line = vim.fn.line("v")
+    local end_line = vim.fn.line(".")
+    if start_line > end_line then
+      start_line, end_line = end_line, start_line
+    end
+    if start_line == end_line then
+      lines = string.format(" , L%d", start_line)
+    else
+      lines = string.format(" , L%d-%d", start_line, end_line)
+    end
+  end
+
+  local result = "@" .. path .. lines
   vim.fn.setreg("+", result)
   vim.notify("Copied: " .. result)
   focus_marked_pane()
-end, { desc = "Copy file path with line number" })
+end
+
+vim.keymap.set("n", "<leader>@", function()
+  copy_path_reference(false)
+end, { desc = "Copy current path" })
 
 vim.keymap.set("v", "<leader>@", function()
-  local path = vim.fn.expand("%:.")
-  local start_line = vim.fn.line("v")
-  local end_line = vim.fn.line(".")
-  if start_line > end_line then
-    start_line, end_line = end_line, start_line
-  end
-  local result
-  if start_line == end_line then
-    result = string.format("@%s , L%d", path, start_line)
-  else
-    result = string.format("@%s , L%d-%d", path, start_line, end_line)
-  end
-  vim.fn.setreg("+", result)
-  vim.notify("Copied: " .. result)
-  focus_marked_pane()
+  copy_path_reference(true)
 end, { desc = "Copy file path with line range" })
 
 local ai_git = require("config.ai.git")

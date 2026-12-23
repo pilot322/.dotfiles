@@ -1,14 +1,31 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, closeOverlay, focused, panes, props, run, settings, shared, spaces, theme } from "herdr";
+import { agents, closeOverlay, focused, panes, props, run, settings, shared, spaces, terminals, theme } from "herdr";
 
 const COLUMNS = ["spaces", "agents", "tabs"];
-const AGENT_STATUS_ORDER = new Map(["blocked", "working", "done", "idle"].map((status, index) => [status, index]));
+const AGENT_STATUS_ORDER = new Map(["done", "blocked", "working", "idle"].map((status, index) => [status, index]));
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 const SHORTCUT_WINDOW = 500;
+const STATUS_HISTORY = "agents.statusHistory";
 
 const clean = (title) => (title ?? "").replace(/^(?:\[ [!.] \] |[^\p{L}\p{N}\p{Ps}\p{Pi}])+/u, "").trim();
 const alpha = (color, opacity) => color.slice(0, 7) + opacity;
+
+function completionTime(agent) {
+  // Herdr keeps `since` when viewing a done agent turns it idle.
+  return agent.status === "done" || agent.status === "idle" ? agent.since ?? -1 : -1;
+}
+
+function statusAge(since, now) {
+  if (since == null) return null;
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
 
 function slot(slots, id) {
   if (!slots.has(id)) slots.set(id, slots.size + 1);
@@ -174,10 +191,16 @@ export default class AgentPicker extends View {
     this.trackPreview = this.overlay && shared("layout") === "transparent";
     if (this.trackPreview) run("tmux-keys.preview-start");
     this.column = "spaces";
-    this.slots = { spaces: new Map(), agents: null, panes: new Map() };
+    this.slots = { agents: null, panes: new Map() };
     this.shortcutInputs = {};
     this.handle = cx.focus_handle();
-    if (this.overlay) this.handle.focus();
+    if (this.overlay) {
+      this.handle.focus();
+      cx.timer.every(1000, cx => {
+        const now = Date.now();
+        if (this.choices?.agents.some(agent => agent.age !== statusAge(agent.since, now))) cx.notify();
+      });
+    }
   }
 
   async close() {
@@ -201,8 +224,9 @@ export default class AgentPicker extends View {
   }
 
   model() {
-    const allSpaces = spaces().map(space => ({ ...space, number: slot(this.slots.spaces, space.id) }))
-      .sort((a, b) => a.number - b.number);
+    const hidden = new Set(shared("numbered-spaces.hidden") ?? []);
+    const allSpaces = spaces().filter(space => !hidden.has(space.id))
+      .map((space, index) => ({ ...space, number: index + 1 }));
     const tabs = allSpaces.flatMap(space => space.tabs);
     const byTab = new Map(tabs.map(tab => [tab.id, []]));
     for (const pane of panes()) byTab.get(pane.tab)?.push(pane);
@@ -218,15 +242,29 @@ export default class AgentPicker extends View {
       }));
     }
 
-    let agentList = agents();
+    const history = shared(STATUS_HISTORY);
+    const turns = new Map(terminals().map(t => [t.address, t.turn]));
+    let agentList = agents().filter(agent => !hidden.has(agent.space)).map(agent => {
+      const saved = history?.[agent.address];
+      const status = agent.status === "done" ? "idle" : agent.status;
+      const turn = turns.get(agent.address);
+      if (!saved || (saved.app && agent.app && saved.app !== agent.app)
+          || (saved.turn != null && Number.isInteger(turn) && saved.turn !== turn)) return agent;
+      const at = saved.s === status ? saved.at
+        : status === "idle" && saved.s === "working" && Number.isInteger(turn) ? saved.idleAt
+        : null;
+      return Number.isFinite(at) ? { ...agent, since: at } : agent;
+    });
     // Rank before assigning slots on open; later renders keep those slots as statuses change.
     if (!this.slots.agents) {
       this.slots.agents = new Map();
       const rank = status => AGENT_STATUS_ORDER.get(status) ?? AGENT_STATUS_ORDER.size;
-      agentList = [...agentList].sort((a, b) => rank(a.status) - rank(b.status));
+      agentList = [...agentList].sort((a, b) =>
+        completionTime(b) - completionTime(a) || rank(a.status) - rank(b.status));
     }
+    const now = Date.now();
     const allAgents = agentList.map(agent => ({
-      ...agent, id: agent.address, number: slot(this.slots.agents, agent.address),
+      ...agent, id: agent.address, number: slot(this.slots.agents, agent.address), age: statusAge(agent.since, now),
     })).sort((a, b) => a.number - b.number);
     const shortcuts = {
       spaces: new Map(allSpaces.map(space => [String(space.number), space])),
@@ -347,7 +385,9 @@ export default class AgentPicker extends View {
         .child(div().truncate().line_height(`${15 * scale}px`).child(name))
         .child(h_flex().min_w(0).gap(4 * scale).items_center()
           .child(avatar(space, marks, 12 * scale))
-          .child(div().flex_1().min_w(0).truncate().line_height(`${12 * scale}px`).text_size(10.5 * scale).text_color(t.muted).child(space.name))))
+          .child(div().flex_1().min_w(0).truncate().line_height(`${12 * scale}px`).text_size(10.5 * scale).text_color(t.muted).child(space.name))
+          .when(agent.age != null, el => el.child(div().flex_none().line_height(`${12 * scale}px`)
+            .text_size(10.5 * scale).text_color(t.muted).child(agent.age)))))
       .when(width >= 135 * scale, el => el.child(statusDot(agent.status, t, scale)));
   }
 
@@ -454,9 +494,9 @@ export default class AgentPicker extends View {
       .bg(alpha(t.popover, "b8")).border(1).border_color(alpha(t.border, "d8")).shadow_lg()
       .text_size(13).text_color(t.foreground)
       .child(h_flex().flex_1().min_h(0).items_stretch()
-        .child(this.panel("spaces", "Spaces", "Alt+number", spaceRows, "No spaces open.", layout, t))
-        .child(this.panel("agents", "Agents", "Number", agentRows, "No agents running.", layout, t))
-        .child(this.panel("tabs", "Tabs", "A–Z, AA… for panes", tabRows, "No tabs open.", layout, t)))
+        .child(this.panel("spaces", "Spaces", "Alt+number", spaceRows, "No visible spaces.", layout, t))
+        .child(this.panel("agents", "Agents", "Number", agentRows, "No agents in view.", layout, t))
+        .child(this.panel("tabs", "Tabs", "A–Z, AA… for panes", tabRows, "No visible tabs.", layout, t)))
       .child(h_flex().h(33 * chrome).flex_none().px(13 * chrome).gap(8 * chrome)
         .justify_between().items_center().bg(alpha(t.surface, "45"))
         .border_t(1).border_color(alpha(t.border, "b0")).text_size(11 * chrome).text_color(t.muted)

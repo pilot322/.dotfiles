@@ -17,15 +17,6 @@
     "ctrl--": "app.zoom_out",
     "ctrl-0": "app.zoom_reset",
     "ctrl-=": "app.zoom_in",
-    "ctrl-1": "tab.select:1",
-    "ctrl-2": "tab.select:2",
-    "ctrl-3": "tab.select:3",
-    "ctrl-4": "tab.select:4",
-    "ctrl-5": "tab.select:5",
-    "ctrl-6": "tab.select:6",
-    "ctrl-7": "tab.select:7",
-    "ctrl-8": "tab.select:8",
-    "ctrl-9": "tab.select:9",
     "ctrl-pagedown": "tab.next",
     "ctrl-pageup": "tab.prev",
     "ctrl-tab": "tab.next",
@@ -65,7 +56,11 @@
     "alt-7": "harpoon.slot-7",
     "alt-8": "harpoon.slot-8",
     "alt-9": "harpoon.slot-9",
-    "ctrl-shift-b": "numbered-tabs.toggle-sidebar"
+    "ctrl-shift-b": "numbered-tabs.toggle-sidebar",
+    "ctrl-shift-pagedown": "tmux-keys.next-space",
+    "ctrl-shift-pageup": "tmux-keys.prev-space",
+    "alt-o": "tmux-keys.jump-prev",
+    "alt-i": "tmux-keys.jump-next"
   },
   "mod:agent-picker": {
     "alt-0": "terminal",

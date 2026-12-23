@@ -297,9 +297,15 @@ export default class Spaces extends View {
     });
   }
 
-  menu(w) {
-    // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+  menu(w, cx) {
+    cx.stop_propagation();
+    openOverlay({ mod: "space-visibility", kind: "popup", width: 220, height: 220,
+      props: { id: w.id, machine: w.machine, folder: place(w, panes()) } });
+  }
+
+  machineMenu(machine, cx) {
+    cx.stop_propagation();
+    openOverlay({ mod: "space-visibility", kind: "popup", width: 270, height: 324, props: { machine } });
   }
 
   orderingDue(now) {
@@ -308,8 +314,8 @@ export default class Spaces extends View {
   }
 
   // Spaces in order, each worktree space moved under its main checkout's.
-  ordered() {
-    const sp = spaces(), ps = panes();
+  ordered(sp, hidden) {
+    const ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
@@ -319,11 +325,10 @@ export default class Spaces extends View {
     const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {
       if (nested(r)) continue;
-      out.push({ ...r, tree: null });
+      out.push(r);
       if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
       placed.add(r.g.repo);
-      const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
+      out.push(...list.filter((k) => nested(k) && k.g.repo === r.g.repo));
     }
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
@@ -344,15 +349,23 @@ export default class Spaces extends View {
       }
       this.ordering.machines = [...moved];
     }
-    // Keep the drawn order aligned with space.select while moves are syncing.
-    const trees = new Map(out.map(r => [r.w.id, r.tree]));
-    return list.filter(r => this.shown.has(r.w.id))
-      .map(r => ({ ...r, tree: trees.get(r.w.id) }));
+    // Number in model order, reserving slots for new spaces still waiting on git.
+    const visible = list.filter(r => !hidden.has(r.w.id))
+      .map((r, index) => ({ ...r, number: index + 1 }))
+      .filter(r => this.shown.has(r.w.id));
+    const visibleMains = new Set(visible.filter(r => r.g && !r.g.linked).map(r => r.g.repo));
+    const lastWorktree = new Map(visible.filter(r => r.g?.linked).map(r => [r.g.repo, r.w.id]));
+    return visible.map(r => {
+      const tree = r.g?.linked && visibleMains.has(r.g.repo)
+        ? (lastWorktree.get(r.g.repo) === r.w.id ? "└─" : "├─") : null;
+      return { ...r, tree };
+    });
   }
 
-  // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed) {
-    const rows = this.ordered();
+  // Keep the machine headers accessible even when all of their spaces are hidden.
+  grouped(sp, t, collapsed) {
+    const hidden = new Set(shared("numbered-spaces.hidden") ?? []);
+    const rows = this.ordered(sp, hidden);
     const numberColor = settings().dark ? "#ffdc5e" : "#805d00";
     const appearance = shared("numbered-spaces.appearance") ?? {};
     const draw = (r) => (collapsed ? this.compact(r, t, numberColor) : this.row(r, t, numberColor, appearance[r.w.id]));
@@ -360,18 +373,13 @@ export default class Spaces extends View {
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
     let before = 0;
-    const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
+    const remote = [...new Set([...sp.map(s => s.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
-        || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
+        || sp.some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
-    if (!remote.length) {
-      if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
-      return rows.map(draw);
-    }
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
@@ -386,6 +394,7 @@ export default class Spaces extends View {
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
         .cursor_pointer().hover(s => s.bg(t.hover))
+        .on_mouse_down("right", (_e, cx) => this.machineMenu(m, cx))
         .on_click((_e, cx) => {
           if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
           folded ? this.folded.delete(m) : this.folded.add(m);
@@ -464,7 +473,7 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t, numberColor, avatar) {
+  row({ w, i, g, tree, number }, t, numberColor, avatar) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     return v_flex()
@@ -506,12 +515,12 @@ export default class Spaces extends View {
         } else if (from === w.id) run("space.select", { id: w.id });
         cx.notify();
       })
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", (_e, cx) => this.menu(w, cx))
       .child(
         h_flex()
           .gap(9)
           .items_center()
-          .child(div().w(20).flex_none().font_semibold().text_color(numberColor).child(String(i + 1)))
+          .child(div().w(20).flex_none().font_semibold().text_color(numberColor).child(String(number)))
           .when(Boolean(tree), el => el.child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .child(h_flex().size(18).flex_none().rounded(5).bg(avatar?.color ?? "#22a99a")
             .items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(avatar?.glyph ?? spaceAvatar(w.name)))
@@ -520,7 +529,7 @@ export default class Spaces extends View {
       );
   }
 
-  compact({ w, i }, t, numberColor) {
+  compact({ w, number }, t, numberColor) {
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
@@ -532,7 +541,8 @@ export default class Spaces extends View {
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
-      .child(div().font_semibold().text_color(numberColor).child(String(i + 1)))
+      .on_mouse_down("right", (_e, cx) => this.menu(w, cx))
+      .child(div().font_semibold().text_color(numberColor).child(String(number)))
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
@@ -544,7 +554,7 @@ export default class Spaces extends View {
         .bg(layer.color).opacity(layer.opacity).transition("opacity", background.fade)));
     const collapsed = narrow();
     const sp = spaces();
-    const list = this.grouped(t, collapsed);
+    const list = this.grouped(sp, t, collapsed);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {
